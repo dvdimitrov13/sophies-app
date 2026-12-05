@@ -25,15 +25,16 @@ export async function POST(request: NextRequest) {
     const topicList = topicListForPrompt(customTopics);
 
     const message = await client.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 1024,
+      model: "claude-opus-5-5",
+      max_tokens: 4000,
+      output_config: { effort: "low" },
       messages: [
         {
           role: "user",
           content: `You are a Bulgarian language teaching assistant helping an A1-A2 beginner. Given the English word "${word}", provide:
 
 1. The most common, basic Bulgarian translation (in Cyrillic). Always prefer the simplest, most direct form — the one a beginner would learn first. Use interrogative forms over relative forms, base forms over derived forms, and standalone forms over compound forms.
-2. A simple, natural Bulgarian sentence using this exact word form (in Cyrillic). Prefer questions for interrogative words. Keep it short (5-8 words), using only basic A1-A2 vocabulary.
+2. A simple, natural Bulgarian sentence using this exact word form (in Cyrillic). Prefer questions for interrogative words. Keep it short (5-8 words), using only basic A1-A2 vocabulary. Write it the way a native speaker would actually say it in everyday conversation, not as a word-for-word copy of English: drop subject pronouns when the verb makes them clear, put short possessives after the noun ("името ми", not "моето име"), and use the normal Bulgarian idiom where there is one. The word must appear exactly as you give it, with no article or ending added ("къща", not "къщата"). If it cannot sit naturally in a sentence in exactly that form, pick a different sentence rather than an awkward one.
 3. The English translation of that sentence, in British English (colour, mum, flat, holiday).
 4. A topic for this word, as its Bulgarian name. The learner's current topics are: ${topicList}. Use one of these whenever the word reasonably fits. Only if it clearly belongs to a common theme that none of them covers (for example "guitar" when there is no music topic), create a new topic: a short, lowercase Bulgarian name like the existing ones, and fill in newTopic with its English name and one fitting emoji. Otherwise set newTopic to null.
 
@@ -49,8 +50,8 @@ The topic value is always the Bulgarian name (e.g. "спалня" not "bedroom")
       ],
     });
 
-    let text =
-      message.content[0].type === "text" ? message.content[0].text : "";
+    const textBlock = message.content.find((b) => b.type === "text");
+    let text = textBlock && textBlock.type === "text" ? textBlock.text : "";
 
     // Strip markdown code fences if present
     text = text.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "").trim();
