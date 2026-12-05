@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
     const topicList = topicListForPrompt(customTopics);
 
     const message = await client.messages.create({
-      model: "claude-sonnet-5-5",
+      model: "claude-opus-5-5",
       max_tokens: 4000,
       output_config: {
         effort: "low",
