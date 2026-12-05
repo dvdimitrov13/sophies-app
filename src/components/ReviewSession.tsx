@@ -100,6 +100,8 @@ export default function ReviewSession({
   const [finalCorrect, setFinalCorrect] = useState(false);
   const [gotItSecondTry, setGotItSecondTry] = useState(false);
   const [gaveUp, setGaveUp] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkNote, setCheckNote] = useState("");
   const [wordLookups, setWordLookups] = useState(0);
   const [lastCardScore, setLastCardScore] = useState<CardScore | null>(null);
   const [answers, setAnswers] = useState<Answer[]>([]);
@@ -217,8 +219,39 @@ export default function ReviewSession({
     ]);
   }
 
-  function handleFirstCheck() {
-    if (answersMatch(userInput, expectedAnswer)) {
+  // Spelling-level matches pass instantly; anything else goes to a lenient AI
+  // check, because the stored sentence is only one of several correct answers.
+  async function judge(attempt: string): Promise<boolean> {
+    setCheckNote("");
+    if (answersMatch(attempt, expectedAnswer)) return true;
+    setChecking(true);
+    try {
+      const res = await fetch("/api/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userAttempt: attempt,
+          promptSentence,
+          referenceAnswer: expectedAnswer,
+          direction,
+        }),
+      });
+      if (!res.ok) throw new Error("check failed");
+      const data = await res.json();
+      if (data.accepted === true && typeof data.note === "string") {
+        setCheckNote(data.note);
+      }
+      return data.accepted === true;
+    } catch {
+      return false;
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function handleFirstCheck() {
+    if (checking) return;
+    if (await judge(userInput)) {
       setFinalCorrect(true);
       setGotItSecondTry(false);
       setPhase("result");
@@ -260,8 +293,9 @@ export default function ReviewSession({
     setPhase("retrying");
   }
 
-  function handleSecondCheck() {
-    const correct = answersMatch(userInput, expectedAnswer);
+  async function handleSecondCheck() {
+    if (checking) return;
+    const correct = await judge(userInput);
     setFinalCorrect(correct);
     setGotItSecondTry(correct);
     finishCard(false, correct);
@@ -281,6 +315,7 @@ export default function ReviewSession({
   function handleNext() {
     setPhase("answering");
     setGaveUp(false);
+    setCheckNote("");
     setUserInput("");
     setHint("");
     setUsedHint(false);
@@ -323,7 +358,7 @@ export default function ReviewSession({
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
-            if (userInput.trim()) onSubmit();
+            if (userInput.trim() && !checking) onSubmit();
           }
         }}
         placeholder={placeholder}
@@ -333,15 +368,15 @@ export default function ReviewSession({
       />
       {isEnToBg && <BulgarianKeys onInsert={insertLetter} />}
       <div className="flex gap-2">
-        <button onClick={handleDontKnow} className="btn-soft shrink-0 text-base">
+        <button onClick={handleDontKnow} disabled={checking} className="btn-soft shrink-0 text-base">
           {giveUpLabel}
         </button>
         <button
           onClick={onSubmit}
-          disabled={!userInput.trim()}
+          disabled={!userInput.trim() || checking}
           className="btn-primary flex-1 text-lg"
         >
-          Check
+          {checking ? "Checking…" : "Check"}
         </button>
       </div>
     </>
@@ -535,6 +570,8 @@ export default function ReviewSession({
                 </div>
               </div>
             )}
+
+            {finalCorrect && checkNote && <p className="text-ink-soft">{checkNote}</p>}
 
             {finalCorrect && gotItSecondTry && (
               <div>

@@ -25,15 +25,47 @@ export async function POST(request: NextRequest) {
     const topicList = topicListForPrompt(customTopics);
 
     const message = await client.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 1024,
+      model: "claude-sonnet-5-5",
+      max_tokens: 4000,
+      output_config: {
+        effort: "low",
+        format: {
+          type: "json_schema",
+          schema: {
+            type: "object",
+            properties: {
+              bulgarianWord: { type: "string" },
+              bulgarianSentence: { type: "string" },
+              englishSentence: { type: "string" },
+              topic: { type: "string" },
+              newTopic: {
+                anyOf: [
+                  { type: "null" },
+                  {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      english: { type: "string" },
+                      emoji: { type: "string" },
+                    },
+                    required: ["name", "english", "emoji"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+            required: ["bulgarianWord", "bulgarianSentence", "englishSentence", "topic", "newTopic"],
+            additionalProperties: false,
+          },
+        },
+      },
       messages: [
         {
           role: "user",
           content: `You are a Bulgarian language teaching assistant helping an A1-A2 beginner. Given the English word "${word}", provide:
 
 1. The most common, basic Bulgarian translation (in Cyrillic). Always prefer the simplest, most direct form — the one a beginner would learn first. Use interrogative forms over relative forms, base forms over derived forms, and standalone forms over compound forms.
-2. A simple, natural Bulgarian sentence using this exact word form (in Cyrillic). Prefer questions for interrogative words. Keep it short (5-8 words), using only basic A1-A2 vocabulary.
+2. A simple, natural Bulgarian sentence using this exact word form (in Cyrillic). Prefer questions for interrogative words. Keep it short (5-8 words), using only basic A1-A2 vocabulary. Write it the way a native Bulgarian speaker would actually say it in everyday conversation, not as a word-for-word copy of an English sentence. The word must appear exactly as you give it, with no article or ending added ("къща", not "къщата"). If it cannot sit naturally in a sentence in exactly that form, pick a different sentence rather than an awkward one.
 3. The English translation of that sentence, in British English (colour, mum, flat, holiday).
 4. A topic for this word, as its Bulgarian name. The learner's current topics are: ${topicList}. Use one of these whenever the word reasonably fits. Only if it clearly belongs to a common theme that none of them covers (for example "guitar" when there is no music topic), create a new topic: a short, lowercase Bulgarian name like the existing ones, and fill in newTopic with its English name and one fitting emoji. Otherwise set newTopic to null.
 
@@ -49,13 +81,11 @@ The topic value is always the Bulgarian name (e.g. "спалня" not "bedroom")
       ],
     });
 
-    let text =
-      message.content[0].type === "text" ? message.content[0].text : "";
-
-    // Strip markdown code fences if present
-    text = text.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "").trim();
-
-    const parsed = JSON.parse(text);
+    const textBlock = message.content.find((b) => b.type === "text");
+    if (!textBlock || textBlock.type !== "text") {
+      throw new Error("No text in generation response");
+    }
+    const parsed = JSON.parse(textBlock.text);
 
     // Keep the topic to a known one or a valid new one; anything else is "друго".
     const known = new Set([...Object.keys(BUILT_IN_TOPICS), ...customTopics.map((t) => t.name)]);

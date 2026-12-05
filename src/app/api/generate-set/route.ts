@@ -24,7 +24,7 @@ The learner describes a set of words they want, and you get the words they alrea
 For each card:
 - englishWord: the English word or short phrase, lowercase.
 - bulgarianWord: the most common, basic Bulgarian translation in Cyrillic, the form a beginner learns first.
-- bulgarianSentence: a short, natural sentence (3-8 words) using only A1-A2 vocabulary. It must contain bulgarianWord in exactly that form, because the app highlights the word inside the sentence.
+- bulgarianSentence: a short, natural sentence (3-8 words) using only A1-A2 vocabulary. It must contain bulgarianWord in exactly that form, because the app highlights the word inside the sentence. Write it the way a native Bulgarian speaker would actually say it in everyday conversation, not as a word-for-word copy of an English sentence. The word must appear exactly as you give it, with no article or ending added ("къща", not "къщата"). If it cannot sit naturally in a sentence in exactly that form, pick a different sentence rather than an awkward one.
 - englishSentence: a natural British English translation of that sentence. It must contain englishWord in exactly that form too (write numbers as words, e.g. "eighteen", not "18" or "6 p.m."), since the app highlights it when asking in the other direction.
 - topic: the Bulgarian name of the topic the word belongs to (for example "числа", not "numbers").
 
@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
   let response;
   try {
     response = await client.messages.parse({
-      model: "claude-opus-5-5",
+      model: "claude-sonnet-5-5",
       max_tokens: 16000,
       output_config: { effort: "medium", format: OUTPUT },
       system: systemPrompt(topicListForPrompt(customTopics)),
