@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
   let response;
   try {
     response = await client.messages.parse({
-      model: "claude-opus-5-5",
+      model: "claude-sonnet-5-5",
       max_tokens: 16000,
       output_config: { effort: "medium", format: OUTPUT },
       system: systemPrompt(topicListForPrompt(customTopics)),

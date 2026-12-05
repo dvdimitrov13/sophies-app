@@ -33,7 +33,7 @@ export async function checkAnswer(
   const target = isEnToBg ? "Bulgarian" : "English";
 
   const message = await client.messages.create({
-    model: "claude-opus-5-5",
+    model: "claude-sonnet-5-5",
     max_tokens: 2000,
     output_config: {
       effort: "low",

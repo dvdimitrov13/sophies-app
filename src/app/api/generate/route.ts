@@ -25,9 +25,40 @@ export async function POST(request: NextRequest) {
     const topicList = topicListForPrompt(customTopics);
 
     const message = await client.messages.create({
-      model: "claude-opus-5-5",
+      model: "claude-sonnet-5-5",
       max_tokens: 4000,
-      output_config: { effort: "low" },
+      output_config: {
+        effort: "low",
+        format: {
+          type: "json_schema",
+          schema: {
+            type: "object",
+            properties: {
+              bulgarianWord: { type: "string" },
+              bulgarianSentence: { type: "string" },
+              englishSentence: { type: "string" },
+              topic: { type: "string" },
+              newTopic: {
+                anyOf: [
+                  { type: "null" },
+                  {
+                    type: "object",
+                    properties: {
+                      name: { type: "string" },
+                      english: { type: "string" },
+                      emoji: { type: "string" },
+                    },
+                    required: ["name", "english", "emoji"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+            required: ["bulgarianWord", "bulgarianSentence", "englishSentence", "topic", "newTopic"],
+            additionalProperties: false,
+          },
+        },
+      },
       messages: [
         {
           role: "user",
@@ -51,12 +82,10 @@ The topic value is always the Bulgarian name (e.g. "спалня" not "bedroom")
     });
 
     const textBlock = message.content.find((b) => b.type === "text");
-    let text = textBlock && textBlock.type === "text" ? textBlock.text : "";
-
-    // Strip markdown code fences if present
-    text = text.replace(/^```(?:json)?\s*\n?/i, "").replace(/\n?```\s*$/i, "").trim();
-
-    const parsed = JSON.parse(text);
+    if (!textBlock || textBlock.type !== "text") {
+      throw new Error("No text in generation response");
+    }
+    const parsed = JSON.parse(textBlock.text);
 
     // Keep the topic to a known one or a valid new one; anything else is "друго".
     const known = new Set([...Object.keys(BUILT_IN_TOPICS), ...customTopics.map((t) => t.name)]);
