@@ -8,7 +8,6 @@ const USER_ID = "1";
 
 function toStats(doc: Record<string, unknown> | null): UserStats {
   return {
-    totalScore: (doc?.totalScore as number) ?? 0,
     currentStreak: (doc?.currentStreak as number) ?? 0,
     longestStreak: (doc?.longestStreak as number) ?? 0,
     lastStudyDate: (doc?.lastStudyDate as string) ?? null,
@@ -28,15 +27,15 @@ export async function GET() {
   if (!stats) {
     await db
       .collection("userStats")
-      .insertOne({ userId: USER_ID, totalScore: 0 });
+      .insertOne({ userId: USER_ID });
   }
 
   return NextResponse.json(toStats(stats));
 }
 
 /**
- * Body: { addPoints?: number, studiedOn?: "YYYY-MM-DD", directionPref?: DirectionPref }
- * `addPoints` adds to the score; `studiedOn` records a day of study for the
+ * Body: { studiedOn?: "YYYY-MM-DD", directionPref?: DirectionPref }
+ * `studiedOn` records a day of study for the
  * streak (sent with the learner's local date); `directionPref` saves which way
  * cards are asked.
  */
@@ -46,10 +45,7 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { addPoints, studiedOn, directionPref } = await request.json();
-  if (addPoints !== undefined && typeof addPoints !== "number") {
-    return NextResponse.json({ error: "Invalid points" }, { status: 400 });
-  }
+  const { studiedOn, directionPref } = await request.json();
   if (studiedOn !== undefined && !isDateKey(studiedOn)) {
     return NextResponse.json({ error: "Invalid date" }, { status: 400 });
   }
@@ -59,14 +55,6 @@ export async function PUT(request: NextRequest) {
 
   const db = await getDb();
   const collection = db.collection("userStats");
-
-  if (typeof addPoints === "number" && addPoints !== 0) {
-    await collection.updateOne(
-      { userId: USER_ID },
-      { $inc: { totalScore: addPoints } },
-      { upsert: true }
-    );
-  }
 
   if (directionPref) {
     await collection.updateOne(

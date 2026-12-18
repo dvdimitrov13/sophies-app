@@ -2,16 +2,15 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import { DirectionPref, Flashcard, UserStats } from "@/lib/types";
-import { getCardsForReview } from "@/lib/spaced-repetition";
+import { getMainQueue, isNew } from "@/lib/spaced-repetition";
 import {
   loadCards,
   loadTopics,
   saveTopics,
   importCards,
   addCard,
-  updateCard,
+  saveSchedule,
   loadStats,
-  addToScore,
   recordStudyDay,
   saveDirectionPref,
 } from "@/lib/storage";
@@ -23,10 +22,11 @@ import TopicBrowser from "@/components/TopicBrowser";
 import HeaderMenu from "@/components/HeaderMenu";
 import { signOutAction } from "./actions";
 
-type Tab = "review" | "topics" | "add";
+type Tab = "review" | "sets" | "add";
 
 function nextDueLabel(cards: Flashcard[]): string | null {
   const upcoming = cards
+    .filter((c) => !isNew(c))
     .map((c) => c.nextReviewDate)
     .filter((t) => t > Date.now())
     .sort((a, b) => a - b)[0];
@@ -44,6 +44,7 @@ export default function Home() {
   const [loaded, setLoaded] = useState(false);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [reviewKey, setReviewKey] = useState(0);
+  const [saveFailed, setSaveFailed] = useState(false);
   const recordingStudy = useRef(false);
 
   useEffect(() => {
@@ -62,7 +63,6 @@ export default function Home() {
     }
   }, []);
 
-
   // New topics are saved before their cards, so tiles have a name and emoji.
   const handleSaveTopics = useCallback(async (topics: TopicMeta[]) => {
     if (topics.length === 0) return;
@@ -77,13 +77,8 @@ export default function Home() {
     return { added: added.length, error };
   }, []);
 
-  const handleUpdateCard = useCallback(async (updated: Flashcard) => {
-    setCards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-    await updateCard(updated);
-  }, []);
-
-  // The first answer of the day extends the streak.
-  const handleAnswered = useCallback(async () => {
+  // The first rating of the day extends the streak.
+  const recordStudy = useCallback(async () => {
     if (recordingStudy.current || stats?.lastStudyDate === localDateKey()) return;
     recordingStudy.current = true;
     const next = await recordStudyDay();
@@ -91,16 +86,19 @@ export default function Home() {
     recordingStudy.current = false;
   }, [stats?.lastStudyDate]);
 
+  // Ratings from Review and from any set all land here, on the same card.
+  const handleRated = useCallback(
+    async (updated: Flashcard) => {
+      setCards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      recordStudy();
+      if (!(await saveSchedule(updated))) setSaveFailed(true);
+    },
+    [recordStudy]
+  );
+
   const handleDirectionChange = useCallback((directionPref: DirectionPref) => {
     setStats((prev) => (prev ? { ...prev, directionPref } : prev));
     saveDirectionPref(directionPref);
-  }, []);
-
-  const handleSessionComplete = useCallback(async (points: number) => {
-    if (points > 0) {
-      const next = await addToScore(points);
-      if (next) setStats(next);
-    }
   }, []);
 
   if (!loaded || !stats) {
@@ -111,13 +109,14 @@ export default function Home() {
     );
   }
 
-  const due = getCardsForReview(cards);
+  const queue = getMainQueue(cards);
+  const newLeft = cards.filter(isNew).length;
   const streak = liveStreak(stats.currentStreak, stats.lastStudyDate);
   const studiedToday = stats.lastStudyDate === localDateKey();
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: "review", label: "Review", badge: due.length },
-    { id: "topics", label: "Topics" },
+    { id: "review", label: "Review", badge: queue.length },
+    { id: "sets", label: "Sets" },
     { id: "add", label: "Add" },
   ];
 
@@ -134,7 +133,7 @@ export default function Home() {
                 Bulganki
               </h1>
               <p className="hidden text-sm text-muted sm:block">
-                {cards.length} {cards.length === 1 ? "card" : "cards"} · {due.length} due
+                {cards.length} {cards.length === 1 ? "card" : "cards"} · {queue.length} to review
               </p>
             </div>
           </div>
@@ -144,8 +143,8 @@ export default function Home() {
                 studiedToday
                   ? `${streak}-day streak. Today is done!`
                   : streak > 0
-                    ? `${streak}-day streak. Answer a card today to keep it going.`
-                    : "Answer a card to start a streak"
+                    ? `${streak}-day streak. Review a card today to keep it going.`
+                    : "Review a card to start a streak"
               }
               className={`chip px-2.5 sm:px-3 ${
                 studiedToday ? "bg-night text-lime-300" : "bg-ink/[0.05] text-ink-soft"
@@ -153,12 +152,6 @@ export default function Home() {
             >
               <span className={studiedToday ? "" : "opacity-40 grayscale"}>🔥</span>
               {streak}
-            </span>
-            <span
-              className="chip px-2.5 whitespace-nowrap bg-lime-300/70 text-on-lime sm:px-3 dark:bg-lime-400/20 dark:text-lime-300"
-              title="Total points"
-            >
-              {stats.totalScore.toLocaleString()} pts
             </span>
             <HeaderMenu
               cardCount={cards.length}
@@ -193,17 +186,24 @@ export default function Home() {
       </header>
 
       <main className="mx-auto w-full max-w-2xl px-4 pt-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:pt-8">
+        {saveFailed && (
+          <p
+            role="alert"
+            className="mx-auto mb-4 max-w-lg rounded-2xl bg-orange-50 p-4 text-sm text-orange-800 dark:bg-orange-400/10 dark:text-orange-300"
+          >
+            A rating couldn&apos;t be saved. Check your connection and refresh; that card will come
+            up again.
+          </p>
+        )}
         {activeTab === "review" && (
           <ReviewSession
             key={reviewKey}
-            queue={due}
-            mode="review"
-            title="Review"
+            cards={cards}
+            queue={queue}
+            title="All words"
             directionPref={stats.directionPref}
             onDirectionChange={handleDirectionChange}
-            onUpdateCard={handleUpdateCard}
-            onAnswered={handleAnswered}
-            onSessionComplete={handleSessionComplete}
+            onRated={handleRated}
             onRestart={() => setReviewKey((k) => k + 1)}
             restartLabel="Check for more"
             empty={
@@ -215,11 +215,19 @@ export default function Home() {
                 <p className="mt-1 text-muted">
                   {nextDueLabel(cards)
                     ? `Your next card is due ${nextDueLabel(cards)}.`
-                    : "Add some words to get started."}
+                    : cards.length === 0
+                      ? "Add some words to get started."
+                      : "You've finished today's new words."}
                 </p>
+                {newLeft > 0 && (
+                  <p className="mt-1 text-muted">
+                    {newLeft} {newLeft === 1 ? "word is" : "words are"} still new. Study a set to
+                    start more today.
+                  </p>
+                )}
                 <div className="mt-6 flex justify-center gap-2">
-                  <button onClick={() => setActiveTab("topics")} className="btn-primary">
-                    Take a topic test
+                  <button onClick={() => setActiveTab("sets")} className="btn-primary">
+                    Study a set
                   </button>
                   <button onClick={() => setActiveTab("add")} className="btn-soft">
                     Add words
@@ -229,13 +237,12 @@ export default function Home() {
             }
           />
         )}
-        {activeTab === "topics" && (
+        {activeTab === "sets" && (
           <TopicBrowser
             cards={cards}
             directionPref={stats.directionPref}
             onDirectionChange={handleDirectionChange}
-            onAnswered={handleAnswered}
-            onSessionComplete={handleSessionComplete}
+            onRated={handleRated}
           />
         )}
         {activeTab === "add" && (

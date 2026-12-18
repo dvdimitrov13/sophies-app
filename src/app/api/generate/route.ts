@@ -66,7 +66,7 @@ export async function POST(request: NextRequest) {
 
 1. The most common, basic Bulgarian translation (in Cyrillic). Always prefer the simplest, most direct form — the one a beginner would learn first. Use interrogative forms over relative forms, base forms over derived forms, and standalone forms over compound forms.
 2. A simple, natural Bulgarian sentence using this exact word form (in Cyrillic). Prefer questions for interrogative words. Keep it short (5-8 words), using only basic A1-A2 vocabulary. Write it the way a native Bulgarian speaker would actually say it in everyday conversation, not as a word-for-word copy of an English sentence. The word must appear exactly as you give it, with no article or ending added ("къща", not "къщата"). If it cannot sit naturally in a sentence in exactly that form, pick a different sentence rather than an awkward one.
-3. The English translation of that sentence, in British English (colour, mum, flat, holiday).
+3. The English translation of that sentence, in British English (colour, mum, flat, holiday). It must contain "${word}" in exactly that form whenever that reads naturally, because the app highlights it.
 4. A topic for this word, as its Bulgarian name. The learner's current topics are: ${topicList}. Use one of these whenever the word reasonably fits. Only if it clearly belongs to a common theme that none of them covers (for example "guitar" when there is no music topic), create a new topic: a short, lowercase Bulgarian name like the existing ones, and fill in newTopic with its English name and one fitting emoji. Otherwise set newTopic to null.
 
 The learner's name is Sophie (Софи in Bulgarian). Sometimes use her name in the sentence where it fits naturally, e.g. "Софи пие кафе." / "Sophie drinks coffee."

@@ -3,7 +3,6 @@ import type { TopicMeta } from "./topics";
 import { localDateKey } from "./streak";
 
 const EMPTY_STATS: UserStats = {
-  totalScore: 0,
   currentStreak: 0,
   longestStreak: 0,
   lastStudyDate: null,
@@ -67,12 +66,38 @@ export async function saveTopics(topics: TopicMeta[]): Promise<TopicMeta[] | nul
   return res.json();
 }
 
-export async function updateCard(card: Flashcard): Promise<void> {
-  await fetch("/api/cards", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(card),
+// Ratings come quickly, so saves for the same card wait their turn: an older
+// save that is being retried can't land on top of a newer one.
+const pendingSaves = new Map<string, Promise<boolean>>();
+
+/** Saves a card's schedule (not its wording). Resolves to false if it failed. */
+export function saveSchedule(card: Flashcard): Promise<boolean> {
+  const { id, fsrs, interval, repetitions, nextReviewDate, lastReviewDate, firstReviewedAt } = card;
+  const body = JSON.stringify({
+    id, fsrs, interval, repetitions, nextReviewDate, lastReviewDate, firstReviewedAt,
   });
+  const save = (pendingSaves.get(id) ?? Promise.resolve(true)).then(async () => {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+      try {
+        const res = await fetch("/api/cards", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body,
+          keepalive: true, // finish even if the tab is closed straight after
+        });
+        if (res.ok && !res.redirected) return true;
+      } catch {
+        // Offline or the server is waking up: try again.
+      }
+    }
+    return false;
+  });
+  pendingSaves.set(id, save);
+  save.finally(() => {
+    if (pendingSaves.get(id) === save) pendingSaves.delete(id);
+  });
+  return save;
 }
 
 async function putStats(body: object): Promise<UserStats | null> {
@@ -89,10 +114,6 @@ export async function loadStats(): Promise<UserStats> {
   const res = await fetch("/api/stats");
   if (!res.ok) return EMPTY_STATS;
   return { ...EMPTY_STATS, ...(await res.json()) };
-}
-
-export function addToScore(points: number): Promise<UserStats | null> {
-  return putStats({ addPoints: points });
 }
 
 /** Marks today as a study day for the streak. */

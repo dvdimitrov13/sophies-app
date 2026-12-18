@@ -1,44 +1,66 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Flashcard, ReviewDirection, CardScore, DirectionPref } from "@/lib/types";
-import { reviewCard, chooseDirection } from "@/lib/spaced-repetition";
-import { calculateCardScore, scoreToGrade } from "@/lib/scoring";
-import { answersMatch } from "@/lib/answer-check";
-import ClickableWords from "./ClickableWords";
-import BulgarianKeys from "./BulgarianKeys";
-
-type Phase = "answering" | "hint" | "retrying" | "result";
-
-export type SessionMode = "review" | "test";
+import { useEffect, useRef, useState } from "react";
+import { DirectionPref, Flashcard, ReviewDirection } from "@/lib/types";
+import {
+  Rating,
+  chooseDirection,
+  formatInterval,
+  previewIntervals,
+  reviewCard,
+  type Grade,
+} from "@/lib/spaced-repetition";
+import { findKeyWord } from "@/lib/key-word";
 
 interface Props {
-  /** Cards for this session, in order. Captured when the session starts. */
+  /** Every card, kept up to date by the parent. */
+  cards: Flashcard[];
+  /** Cards to study, in order. Captured when the session starts. */
   queue: Flashcard[];
-  /** Review reschedules cards with FSRS; a test only scores them. */
-  mode: SessionMode;
   title: string;
   directionPref: DirectionPref;
   onDirectionChange: (pref: DirectionPref) => void;
-  onUpdateCard?: (card: Flashcard) => void;
-  /** Called after each answer (used for the daily streak). */
-  onAnswered: () => void;
-  onSessionComplete: (points: number) => void;
+  /** Called with the rescheduled card after each rating. */
+  onRated: (card: Flashcard) => void;
   onRestart: () => void;
   restartLabel: string;
   onExit?: () => void;
   empty?: React.ReactNode;
 }
 
-interface Answer {
-  card: Flashcard;
-  score: CardScore;
-  correct: boolean;
-}
+const RATINGS: { grade: Grade; label: string; button: string; dot: string }[] = [
+  {
+    grade: Rating.Again,
+    label: "Again",
+    button:
+      "bg-red-100 text-red-900 hover:bg-red-200 dark:bg-red-400/15 dark:text-red-200 dark:hover:bg-red-400/25",
+    dot: "bg-red-400",
+  },
+  {
+    grade: Rating.Hard,
+    label: "Hard",
+    button:
+      "bg-amber-100 text-amber-900 hover:bg-amber-200 dark:bg-amber-400/15 dark:text-amber-200 dark:hover:bg-amber-400/25",
+    dot: "bg-amber-400",
+  },
+  {
+    grade: Rating.Good,
+    label: "Good",
+    button: "bg-lime-400 text-on-lime hover:bg-lime-300",
+    dot: "bg-lime-400",
+  },
+  {
+    grade: Rating.Easy,
+    label: "Easy",
+    button:
+      "bg-sky-100 text-sky-900 hover:bg-sky-200 dark:bg-sky-400/15 dark:text-sky-200 dark:hover:bg-sky-400/25",
+    dot: "bg-sky-400",
+  },
+];
 
 const DIRECTION_OPTIONS: { value: DirectionPref; label: string; title: string }[] = [
-  { value: "en-to-bg", label: "EN → BG", title: "Always translate English into Bulgarian" },
-  { value: "bg-to-en", label: "BG → EN", title: "Always translate Bulgarian into English" },
+  { value: "en-to-bg", label: "EN → BG", title: "Always show English first" },
+  { value: "bg-to-en", label: "BG → EN", title: "Always show Bulgarian first" },
   { value: "mixed", label: "Mixed", title: "Mix both; well-known words lean EN → BG" },
 ];
 
@@ -50,14 +72,22 @@ function DirectionSwitch({
   onChange: (pref: DirectionPref) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label="Question direction" className="flex rounded-full bg-ink/[0.05] p-0.5 text-xs">
+    <div
+      role="radiogroup"
+      aria-label="Card direction"
+      className="flex rounded-full bg-ink/[0.05] p-0.5 text-xs"
+    >
       {DIRECTION_OPTIONS.map((o) => (
         <button
           key={o.value}
           role="radio"
           aria-checked={value === o.value}
           title={o.title}
-          onClick={() => onChange(o.value)}
+          onClick={(e) => {
+            onChange(o.value);
+            // After a mouse click, let Space flip the card again.
+            if (e.detail > 0) e.currentTarget.blur();
+          }}
           className={`rounded-full px-3 py-1.5 font-semibold transition-colors sm:px-2.5 sm:py-1 ${
             value === o.value ? "bg-night text-lime-300" : "text-muted hover:text-ink"
           }`}
@@ -69,104 +99,147 @@ function DirectionSwitch({
   );
 }
 
+/** A sentence with its key word highlighted. */
+function Sentence({ text, keyWord, lang }: { text: string; keyWord: string; lang: string }) {
+  const found = findKeyWord(text, keyWord);
+  return (
+    <p
+      lang={lang}
+      className="text-2xl leading-snug font-medium text-balance sm:text-3xl sm:leading-snug"
+    >
+      {found ? (
+        <>
+          {text.slice(0, found.start)}
+          <mark className="rounded-lg bg-lime-300 box-decoration-clone px-1.5 py-0.5 font-bold text-on-lime">
+            {text.slice(found.start, found.end)}
+          </mark>
+          {text.slice(found.end)}
+        </>
+      ) : (
+        text
+      )}
+    </p>
+  );
+}
+
+interface Current {
+  id: string;
+  /** The side to show first when the switch is on Mixed. */
+  mixedDirection: ReviewDirection;
+}
+
+function present(card: Flashcard): Current {
+  return { id: card.id, mixedDirection: chooseDirection(card) };
+}
+
 export default function ReviewSession({
+  cards,
   queue,
-  mode,
   title,
   directionPref,
   onDirectionChange,
-  onUpdateCard,
-  onAnswered,
-  onSessionComplete,
+  onRated,
   onRestart,
   restartLabel,
   onExit,
   empty,
 }: Props) {
-  const [cards] = useState(queue);
-  // Mixed-mode directions, picked once per session so they don't reshuffle.
-  const [mixedDirections] = useState<ReviewDirection[]>(() =>
-    queue.map((c) => chooseDirection(c))
+  const [total] = useState(queue.length);
+  const [current, setCurrent] = useState<Current | null>(() =>
+    queue.length > 0 ? present(queue[0]) : null
   );
+  // Cards not shown yet, and cards rated Again that come back this session.
+  const [waiting, setWaiting] = useState<string[]>(() => queue.slice(1).map((c) => c.id));
+  const [again, setAgain] = useState<{ id: string; dueAt: number }[]>([]);
+  const [counts, setCounts] = useState<Partial<Record<Grade, number>>>({});
 
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [userInput, setUserInput] = useState("");
-  const [phase, setPhase] = useState<Phase>("answering");
-  const [hint, setHint] = useState("");
-  const [hintLoading, setHintLoading] = useState(false);
-  const [usedHint, setUsedHint] = useState(false);
-  const [firstAttempt, setFirstAttempt] = useState("");
-  const [sessionDone, setSessionDone] = useState(false);
-  const [finalCorrect, setFinalCorrect] = useState(false);
-  const [gotItSecondTry, setGotItSecondTry] = useState(false);
-  const [gaveUp, setGaveUp] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [checkNote, setCheckNote] = useState("");
-  const [wordLookups, setWordLookups] = useState(0);
-  const [lastCardScore, setLastCardScore] = useState<CardScore | null>(null);
-  const [answers, setAnswers] = useState<Answer[]>([]);
-  // Once you start on a card its direction stays put; a new setting applies
-  // from the next card.
-  const [lockedDirection, setLockedDirection] = useState<ReviewDirection | null>(null);
-  const answerRef = useRef<HTMLTextAreaElement>(null);
+  // Set once the answer is showing; keeps the direction fixed until rated.
+  const [revealed, setRevealed] = useState<ReviewDirection | null>(null);
+  const [intervals, setIntervals] = useState<Record<Grade, number> | null>(null);
+  const rating = useRef(false);
 
-  const sessionPoints = answers.reduce((n, a) => n + a.score.totalPoints, 0);
+  const card = current && cards.find((c) => c.id === current.id);
+  const direction =
+    revealed ?? (directionPref === "mixed" ? current?.mixedDirection : directionPref);
 
-  if (cards.length === 0) {
-    return <>{empty}</>;
+  async function reveal() {
+    if (!card || !direction || revealed) return;
+    setRevealed(direction);
+    setIntervals(await previewIntervals(card));
   }
 
-  if (sessionDone) {
-    const correct = answers.filter((a) => a.correct).length;
-    const percent = Math.round((correct / answers.length) * 100);
+  async function rate(grade: Grade) {
+    // One rating per card, however fast the button is tapped.
+    if (!card || !revealed || rating.current) return;
+    rating.current = true;
+    try {
+      const updated = await reviewCard(card, grade);
+      onRated(updated);
+      setCounts((prev) => ({ ...prev, [grade]: (prev[grade] ?? 0) + 1 }));
+
+      const comingBack =
+        grade === Rating.Again
+          ? [...again, { id: card.id, dueAt: updated.nextReviewDate }]
+          : again;
+      // A forgotten card returns once its wait is over, or when nothing else is left.
+      const ready =
+        comingBack.find((a) => a.dueAt <= Date.now()) ??
+        (waiting.length === 0 ? comingBack[0] : undefined);
+      const nextId = ready?.id ?? waiting[0];
+      const next = nextId === card.id ? updated : cards.find((c) => c.id === nextId);
+
+      setAgain(ready ? comingBack.filter((a) => a !== ready) : comingBack);
+      if (!ready) setWaiting(waiting.slice(1));
+      setCurrent(next ? present(next) : null);
+      setRevealed(null);
+      setIntervals(null);
+    } finally {
+      rating.current = false;
+    }
+  }
+
+  // Space or Enter shows the answer; 1–4 rate it, as in Anki.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!revealed && (e.key === " " || e.key === "Enter")) {
+        if ((e.target as HTMLElement).closest?.("button, a, input")) return;
+        e.preventDefault();
+        reveal();
+      } else if (revealed && /^[1-4]$/.test(e.key)) {
+        rate(Number(e.key) as Grade);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  if (total === 0) return <>{empty}</>;
+
+  if (!card || !direction) {
+    const ratings = Object.values(counts).reduce((a, b) => a + b, 0);
     return (
       <div className="mx-auto max-w-lg">
         <div className="surface overflow-hidden">
           <div className="bg-night px-6 pt-8 pb-7 text-center text-white">
-            <p className="eyebrow text-lime-300/80">
-              {mode === "test" ? "Test complete" : "Session complete"}
-            </p>
-            <p className="mt-2 text-6xl font-bold tracking-tight text-lime-300">
-              {mode === "test" ? `${percent}%` : `+${sessionPoints}`}
-            </p>
+            <p className="eyebrow text-lime-300/80">Session complete</p>
+            <p className="mt-2 text-6xl font-bold tracking-tight text-lime-300">{total}</p>
             <p className="mt-1 text-white/60">
-              {mode === "test"
-                ? `${correct} of ${answers.length} right · +${sessionPoints} pts`
-                : "points earned"}
+              {total === 1 ? "card" : "cards"} studied
+              {ratings > total && ` · ${ratings} ratings`}
             </p>
           </div>
-          <div className="grid grid-cols-2 divide-x divide-ink/5 border-b border-ink/5">
-            <div className="py-4 text-center">
-              <div className="text-2xl font-bold text-lime-600 dark:text-lime-400">{correct}</div>
-              <div className="text-sm text-muted">Correct</div>
-            </div>
-            <div className="py-4 text-center">
-              <div className="text-2xl font-bold text-orange-500">
-                {answers.length - correct}
+          <div className="grid grid-cols-4 divide-x divide-ink/5 border-b border-ink/5">
+            {RATINGS.map((r) => (
+              <div key={r.grade} className="py-4 text-center">
+                <div className="text-2xl font-bold tabular-nums">{counts[r.grade] ?? 0}</div>
+                <div className="flex items-center justify-center gap-1.5 text-sm text-muted">
+                  <span className={`size-2 rounded-full ${r.dot}`} />
+                  {r.label}
+                </div>
               </div>
-              <div className="text-sm text-muted">Needs practice</div>
-            </div>
-          </div>
-          <ul className="max-h-72 divide-y divide-ink/5 overflow-y-auto px-6">
-            {answers.map((a, i) => (
-              <li key={i} className="flex items-center justify-between py-2.5 text-sm">
-                <span className="flex items-center gap-2">
-                  <span
-                    className={`grid size-5 place-items-center rounded-full text-[11px] font-bold ${
-                      a.correct ? "bg-lime-300 text-on-lime" : "bg-orange-100 text-orange-600 dark:bg-orange-400/15 dark:text-orange-300"
-                    }`}
-                  >
-                    {a.correct ? "✓" : "✗"}
-                  </span>
-                  <span className="font-medium">{a.card.englishWord}</span>
-                  <span className="text-muted">{a.card.bulgarianWord}</span>
-                </span>
-                <span className="font-semibold tabular-nums">
-                  {a.score.totalPoints} pts
-                </span>
-              </li>
             ))}
-          </ul>
+          </div>
           <div className="flex gap-2 p-4">
             {onExit && (
               <button onClick={onExit} className="btn-soft flex-1">
@@ -182,207 +255,10 @@ export default function ReviewSession({
     );
   }
 
-  const card = cards[currentIndex];
-  const direction: ReviewDirection =
-    lockedDirection ??
-    (directionPref === "mixed" ? mixedDirections[currentIndex] : directionPref);
-
-  function lockDirection() {
-    if (!lockedDirection) setLockedDirection(direction);
-  }
-  const isEnToBg = direction === "en-to-bg";
-
-  const promptWord = isEnToBg ? card.englishWord : card.bulgarianWord;
-  const promptSentence = isEnToBg ? card.englishSentence : card.bulgarianSentence;
-  const expectedAnswer = isEnToBg ? card.bulgarianSentence : card.englishSentence;
-  const targetLang = isEnToBg ? "Bulgarian" : "English";
-  const sentenceLang: "bg" | "en" = isEnToBg ? "en" : "bg";
-
-  function finishCard(firstTryCorrect: boolean, secondTryCorrect: boolean) {
-    const cardScore = calculateCardScore(
-      firstTryCorrect,
-      secondTryCorrect,
-      usedHint,
-      wordLookups,
-      direction
-    );
-
-    if (mode === "review" && onUpdateCard) {
-      reviewCard(card, scoreToGrade(cardScore)).then(onUpdateCard);
-    }
-    onAnswered();
-
-    setLastCardScore(cardScore);
-    setAnswers((prev) => [
-      ...prev,
-      { card, score: cardScore, correct: firstTryCorrect || secondTryCorrect },
-    ]);
-  }
-
-  // Spelling-level matches pass instantly; anything else goes to a lenient AI
-  // check, because the stored sentence is only one of several correct answers.
-  async function judge(attempt: string): Promise<boolean> {
-    setCheckNote("");
-    if (answersMatch(attempt, expectedAnswer)) return true;
-    setChecking(true);
-    try {
-      const res = await fetch("/api/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userAttempt: attempt,
-          promptSentence,
-          referenceAnswer: expectedAnswer,
-          direction,
-        }),
-      });
-      if (!res.ok) throw new Error("check failed");
-      const data = await res.json();
-      if (data.accepted === true && typeof data.note === "string") {
-        setCheckNote(data.note);
-      }
-      return data.accepted === true;
-    } catch {
-      return false;
-    } finally {
-      setChecking(false);
-    }
-  }
-
-  async function handleFirstCheck() {
-    if (checking) return;
-    if (await judge(userInput)) {
-      setFinalCorrect(true);
-      setGotItSecondTry(false);
-      setPhase("result");
-      finishCard(true, false);
-    } else {
-      setFirstAttempt(userInput);
-      setPhase("hint");
-    }
-  }
-
-  async function handleGetHint() {
-    setHintLoading(true);
-    setUsedHint(true);
-    try {
-      const res = await fetch("/api/hint", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          userAttempt: firstAttempt,
-          correctSentence: expectedAnswer,
-          englishSentence: isEnToBg ? card.englishSentence : card.bulgarianSentence,
-          englishWord: isEnToBg ? card.englishWord : card.bulgarianWord,
-          direction,
-        }),
-      });
-      const data = await res.json();
-      setHint(data.hint || "Try thinking about each word in the sentence one at a time.");
-    } catch {
-      setHint("Try thinking about each word in the sentence one at a time.");
-    } finally {
-      setHintLoading(false);
-      setUserInput("");
-      setPhase("retrying");
-    }
-  }
-
-  function handleTryAgain() {
-    setUserInput("");
-    setPhase("retrying");
-  }
-
-  async function handleSecondCheck() {
-    if (checking) return;
-    const correct = await judge(userInput);
-    setFinalCorrect(correct);
-    setGotItSecondTry(correct);
-    finishCard(false, correct);
-    setPhase("result");
-  }
-
-  /** "I don't know": show the answer and count it as a miss (Anki's "Again"). */
-  function handleDontKnow() {
-    lockDirection();
-    setGaveUp(true);
-    setFinalCorrect(false);
-    setGotItSecondTry(false);
-    finishCard(false, false);
-    setPhase("result");
-  }
-
-  function handleNext() {
-    setPhase("answering");
-    setGaveUp(false);
-    setCheckNote("");
-    setUserInput("");
-    setHint("");
-    setUsedHint(false);
-    setFirstAttempt("");
-    setFinalCorrect(false);
-    setGotItSecondTry(false);
-    setWordLookups(0);
-    setLastCardScore(null);
-    setLockedDirection(null);
-    if (currentIndex + 1 >= cards.length) {
-      setSessionDone(true);
-      onSessionComplete(sessionPoints);
-    } else {
-      setCurrentIndex((i) => i + 1);
-    }
-  }
-
-  /** Types a letter at the cursor (or over the selection) in the answer box. */
-  function insertLetter(letter: string) {
-    const box = answerRef.current;
-    const start = box?.selectionStart ?? userInput.length;
-    const end = box?.selectionEnd ?? userInput.length;
-    lockDirection();
-    setUserInput(userInput.slice(0, start) + letter + userInput.slice(end));
-    requestAnimationFrame(() => {
-      box?.focus();
-      box?.setSelectionRange(start + letter.length, start + letter.length);
-    });
-  }
-
-  const answerBox = (onSubmit: () => void, placeholder: string, giveUpLabel: string) => (
-    <>
-      <textarea
-        ref={answerRef}
-        value={userInput}
-        onChange={(e) => {
-          lockDirection();
-          setUserInput(e.target.value);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            if (userInput.trim() && !checking) onSubmit();
-          }
-        }}
-        placeholder={placeholder}
-        className="field resize-none"
-        rows={2}
-        autoFocus
-      />
-      {isEnToBg && <BulgarianKeys onInsert={insertLetter} />}
-      <div className="flex gap-2">
-        <button onClick={handleDontKnow} disabled={checking} className="btn-soft shrink-0 text-base">
-          {giveUpLabel}
-        </button>
-        <button
-          onClick={onSubmit}
-          disabled={!userInput.trim() || checking}
-          className="btn-primary flex-1 text-lg"
-        >
-          {checking ? "Checking…" : "Check"}
-        </button>
-      </div>
-    </>
-  );
-
-  const progress = (currentIndex + (phase === "result" ? 1 : 0)) / cards.length;
+  const english = { text: card.englishSentence, keyWord: card.englishWord, lang: "en" };
+  const bulgarian = { text: card.bulgarianSentence, keyWord: card.bulgarianWord, lang: "bg" };
+  const [front, back] = direction === "en-to-bg" ? [english, bulgarian] : [bulgarian, english];
+  const left = waiting.length + again.length + 1;
 
   return (
     <div className="mx-auto max-w-lg">
@@ -391,7 +267,7 @@ export default function ReviewSession({
           {onExit && (
             <button
               onClick={onExit}
-              aria-label="Leave test"
+              aria-label="Back to sets"
               className="grid size-9 shrink-0 place-items-center rounded-full bg-ink/[0.04] text-lg hover:bg-ink/[0.08]"
             >
               ←
@@ -399,193 +275,80 @@ export default function ReviewSession({
           )}
           <h2 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{title}</h2>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="chip bg-lime-300/60 text-on-lime dark:bg-lime-400/20 dark:text-lime-300">{sessionPoints} pts</span>
-          <span className="text-sm font-medium text-muted tabular-nums">
-            {currentIndex + 1}/{cards.length}
-          </span>
-        </div>
+        <span className="shrink-0 text-sm font-medium text-muted tabular-nums">{left} left</span>
       </div>
 
       <div className="mb-3 flex items-center justify-between gap-3">
-        <span className="text-xs font-medium text-muted">Ask me</span>
+        <span className="text-xs font-medium text-muted">Show me</span>
         <DirectionSwitch value={directionPref} onChange={onDirectionChange} />
       </div>
 
       <div className="mb-5 h-1.5 overflow-hidden rounded-full bg-ink/[0.06]">
         <div
           className="h-full rounded-full bg-lime-400 transition-all duration-500"
-          style={{ width: `${progress * 100}%` }}
+          style={{ width: `${((total - left) / total) * 100}%` }}
         />
       </div>
 
-      <div className="surface space-y-5 p-5 sm:p-6">
+      <div className="surface p-5 sm:p-6">
         <div className="flex items-center justify-between">
           <span className="chip bg-night text-xs text-lime-300">
-            {isEnToBg ? "EN → BG" : "BG → EN"}
+            {direction === "en-to-bg" ? "EN → BG" : "BG → EN"}
           </span>
-          <span className="flex items-center gap-2">
-            {wordLookups > 0 && (
-              <span className="text-xs font-medium text-orange-500">
-                −{wordLookups * 10} pts
-              </span>
-            )}
-            <span className="chip bg-ink/[0.04] text-xs text-ink-soft">{card.topic}</span>
-          </span>
+          <span className="chip bg-ink/[0.04] text-xs text-ink-soft">{card.topic}</span>
         </div>
 
-        <div>
-          <p className="eyebrow">{isEnToBg ? "English" : "Български"}</p>
-          <p className="mt-1 text-3xl font-bold tracking-tight">{promptWord}</p>
+        <div className="flex min-h-44 flex-col items-center justify-center py-8 text-center">
+          <Sentence {...front} />
+          {!findKeyWord(front.text, front.keyWord) && (
+            <p className="mt-3 text-sm text-muted">
+              Key word: <span className="font-semibold text-ink">{front.keyWord}</span>
+            </p>
+          )}
         </div>
 
-        <div className="rounded-2xl bg-canvas p-4">
-          <p className="eyebrow">Translate to {targetLang}</p>
-          <div className="mt-1.5 text-xl font-medium text-ink">
-            <ClickableWords
-              key={currentIndex}
-              sentence={promptSentence}
-              fromLanguage={sentenceLang}
-              targetWord={promptWord}
-              onLookup={() => {
-                lockDirection();
-                setWordLookups((n) => n + 1);
-              }}
-              disabled={phase === "result"}
-            />
-          </div>
-          <p className="mt-2 text-xs text-muted">Tap a word to see it (−10 pts each)</p>
-        </div>
-
-        {phase === "answering" &&
-          answerBox(handleFirstCheck, `Type the full ${targetLang} sentence…`, "I don't know")}
-
-        {phase === "hint" && (
-          <div className="space-y-4">
-            <div className="rounded-2xl bg-amber-50 px-4 py-3 dark:bg-amber-400/10 text-center">
-              <p className="text-lg font-bold text-amber-700 dark:text-amber-300">Almost there!</p>
-            </div>
-            <div>
-              <p className="eyebrow mb-1">Your attempt</p>
-              <p className="text-lg text-ink-soft">{firstAttempt}</p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                onClick={handleGetHint}
-                disabled={hintLoading}
-                className="btn flex-1 bg-amber-400 text-on-lime hover:bg-amber-300"
-              >
-                {hintLoading ? "Thinking…" : "Get a hint"}
-              </button>
-              <button onClick={handleTryAgain} className="btn-soft flex-1">
-                Try again
-              </button>
-            </div>
-            <button
-              onClick={handleDontKnow}
-              className="w-full text-sm font-semibold text-muted hover:text-ink"
-            >
-              Just show me the answer
-            </button>
-          </div>
-        )}
-
-        {phase === "retrying" && (
-          <div className="space-y-4">
-            {hint ? (
-              <div className="rounded-2xl border border-lime-200 bg-lime-50 dark:border-lime-400/20 dark:bg-lime-400/10 p-4">
-                <p className="eyebrow mb-1 text-lime-700 dark:text-lime-300">Hint</p>
-                <p className="text-ink-soft">{hint}</p>
-              </div>
-            ) : (
-              <div className="rounded-2xl bg-amber-50 px-4 py-3 dark:bg-amber-400/10 text-center">
-                <p className="text-lg font-bold text-amber-700 dark:text-amber-300">Give it another shot!</p>
-              </div>
-            )}
-            {answerBox(handleSecondCheck, "Try again…", "Show answer")}
-          </div>
-        )}
-
-        {phase === "result" && (
-          <div className="space-y-4">
+        {!revealed ? (
+          <button onClick={reveal} className="btn-dark w-full text-lg">
+            Show answer
+          </button>
+        ) : (
+          <>
             <div
-              className={`rounded-2xl px-4 py-4 text-center ${
-                finalCorrect
-                  ? "bg-lime-300"
-                  : gaveUp
-                    ? "bg-ink/[0.05]"
-                    : "bg-orange-50 dark:bg-orange-400/10"
-              }`}
+              aria-live="polite"
+              className="flex min-h-36 flex-col items-center justify-center border-t border-ink/10 py-8 text-center"
             >
-              <p
-                className={`text-xl font-bold ${
-                  finalCorrect
-                    ? "text-on-lime"
-                    : gaveUp
-                      ? "text-ink"
-                      : "text-orange-700 dark:text-orange-300"
-                }`}
-              >
-                {finalCorrect
-                  ? gotItSecondTry
-                    ? "Got it on the second try!"
-                    : "Nice work!"
-                  : gaveUp
-                    ? "Here's the answer"
-                    : "Keep practising!"}
+              <Sentence {...back} />
+              <p className="mt-4 text-muted">
+                <span className="font-semibold text-ink">{front.keyWord}</span>
+                {" = "}
+                <span className="font-semibold text-ink">{back.keyWord}</span>
               </p>
-              {gaveUp && (
-                <p className="mt-0.5 text-sm font-medium text-muted">
-                  {mode === "review"
-                    ? "No problem, this card will come back soon."
-                    : "No problem, it's marked to practise."}
-                </p>
-              )}
-              {lastCardScore && !gaveUp && (
-                <p
-                  className={`mt-0.5 text-sm font-semibold ${
-                    finalCorrect ? "text-on-lime/70" : "text-orange-600 dark:text-orange-300"
-                  }`}
-                >
-                  +{lastCardScore.totalPoints} pts
-                  {lastCardScore.lookupPenalty > 0 &&
-                    ` (−${lastCardScore.lookupPenalty} from lookups)`}
-                </p>
-              )}
             </div>
 
-            {!finalCorrect && (
-              <div className="space-y-3">
-                {userInput.trim() && !gaveUp && (
-                <div>
-                  <p className="eyebrow mb-1">Your answer</p>
-                  <p className="text-lg text-ink-soft line-through decoration-orange-400/60">
-                    {userInput}
-                  </p>
-                </div>
-                )}
-                <div>
-                  <p className="eyebrow mb-1">{gaveUp ? "Answer" : "Correct answer"}</p>
-                  <p className="text-lg font-semibold text-lime-700 dark:text-lime-300">{expectedAnswer}</p>
-                </div>
-              </div>
-            )}
-
-            {finalCorrect && checkNote && <p className="text-ink-soft">{checkNote}</p>}
-
-            {finalCorrect && gotItSecondTry && (
-              <div>
-                <p className="eyebrow mb-1">The sentence</p>
-                <p className="text-lg font-semibold text-lime-700 dark:text-lime-300">{expectedAnswer}</p>
-              </div>
-            )}
-
-            <button onClick={handleNext} autoFocus className="btn-dark w-full text-lg">
-              {currentIndex + 1 >= cards.length ? "See results" : "Next card"}
-            </button>
-          </div>
+            <div className="grid grid-cols-4 gap-2">
+              {RATINGS.map((r) => (
+                <button
+                  key={r.grade}
+                  onClick={() => rate(r.grade)}
+                  className={`flex flex-col items-center rounded-2xl py-2.5 font-semibold transition-all active:scale-[0.97] ${r.button}`}
+                >
+                  <span className="text-xs font-medium tabular-nums opacity-80">
+                    {intervals ? formatInterval(intervals[r.grade]) : "…"}
+                  </span>
+                  {r.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-3 text-center text-xs text-muted">
+              Forgot it? Press Again. Hard means you remembered, but it took effort.
+            </p>
+          </>
         )}
       </div>
+
+      <p className="mt-3 hidden text-center text-xs text-muted pointer-fine:block">
+        {revealed ? "Keys 1–4 rate the card" : "Press Space to show the answer"}
+      </p>
     </div>
   );
 }
