@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { DirectionPref, Flashcard } from "@/lib/types";
 import { getTopics, getCardsByTopic } from "@/lib/storage";
-import { shuffle, stabilityOf } from "@/lib/spaced-repetition";
+import { getSetQueue, isDue, isNew, stabilityOf } from "@/lib/spaced-repetition";
 import { topicInfo } from "@/lib/topics";
 import ReviewSession from "./ReviewSession";
 
@@ -11,25 +11,21 @@ interface Props {
   cards: Flashcard[];
   directionPref: DirectionPref;
   onDirectionChange: (pref: DirectionPref) => void;
-  onAnswered: () => void;
-  onSessionComplete: (points: number) => void;
+  onRated: (card: Flashcard) => void;
 }
 
 const LENGTHS = [10, 20, 0] as const; // 0 = every card
 type Length = (typeof LENGTHS)[number];
 
-interface TestRun {
+interface StudyRun {
   key: number;
   title: string;
   topics: string[];
   queue: Flashcard[];
 }
 
-function isLearned(card: Flashcard): boolean {
-  return card.repetitions > 0;
-}
-
 function formatDue(card: Flashcard, now: number): string {
+  if (isNew(card)) return "New";
   const ms = card.nextReviewDate - now;
   if (ms <= 0) return "Due now";
   const days = ms / 86_400_000;
@@ -42,50 +38,42 @@ export default function TopicBrowser({
   cards,
   directionPref,
   onDirectionChange,
-  onAnswered,
-  onSessionComplete,
+  onRated,
 }: Props) {
   const topics = getTopics(cards);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [length, setLength] = useState<Length>(10);
   const [openTopic, setOpenTopic] = useState<string | null>(null);
-  const [test, setTest] = useState<TestRun | null>(null);
-  // Read the clock once per visit to this tab; render must stay pure.
-  const [now] = useState(() => Date.now());
+  const [study, setStudy] = useState<StudyRun | null>(null);
+  // Render must stay pure, so the clock is read on arrival and after studying.
+  const [now, setNow] = useState(() => Date.now());
 
-  function buildTest(topicList: string[], key: number): TestRun {
+  function startStudy(topicList: string[]) {
     const pool = cards.filter((c) => topicList.includes(c.topic));
-    const picked = shuffle(pool);
-    const title =
-      topicList.length === 1
-        ? `Test · ${topicList[0]}`
-        : `Test · ${topicList.length} topics`;
-    return {
-      key,
-      title,
+    setStudy({
+      key: Date.now(),
+      title: topicList.length === 1 ? topicList[0] : `${topicList.length} sets`,
       topics: topicList,
-      queue: length === 0 ? picked : picked.slice(0, length),
-    };
+      queue: getSetQueue(pool, length),
+    });
   }
 
-  function startTest(topicList: string[]) {
-    setTest(buildTest(topicList, now + Math.random()));
-  }
-
-  if (test) {
+  if (study) {
     return (
       <ReviewSession
-        key={test.key}
-        queue={test.queue}
-        mode="test"
-        title={test.title}
+        key={study.key}
+        cards={cards}
+        queue={study.queue}
+        title={study.title}
         directionPref={directionPref}
         onDirectionChange={onDirectionChange}
-        onAnswered={onAnswered}
-        onSessionComplete={onSessionComplete}
-        onRestart={() => setTest(buildTest(test.topics, Date.now()))}
-        restartLabel="New test"
-        onExit={() => setTest(null)}
+        onRated={onRated}
+        onRestart={() => startStudy(study.topics)}
+        restartLabel="Keep studying"
+        onExit={() => {
+          setNow(Date.now());
+          setStudy(null);
+        }}
       />
     );
   }
@@ -96,7 +84,7 @@ export default function TopicBrowser({
         <div className="mb-3 text-5xl">📚</div>
         <h2 className="text-2xl font-bold tracking-tight">No cards yet</h2>
         <p className="mt-1 text-muted">
-          Add some words to start building your topics.
+          Add some words to start building your sets.
         </p>
       </div>
     );
@@ -111,7 +99,7 @@ export default function TopicBrowser({
           onClick={() => setOpenTopic(null)}
           className="mb-4 text-sm font-semibold text-muted hover:text-ink"
         >
-          ← All topics
+          ← All sets
         </button>
         <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -122,13 +110,13 @@ export default function TopicBrowser({
               {topicCards.length} words
             </p>
           </div>
-          <button onClick={() => startTest([openTopic])} className="btn-primary shrink-0">
-            Test this topic
+          <button onClick={() => startStudy([openTopic])} className="btn-primary shrink-0">
+            Study this set
           </button>
         </div>
         <ul className="space-y-2.5">
           {topicCards.map((card) => {
-            const isDue = card.nextReviewDate <= now;
+            const due = isDue(card, now);
             return (
               <li key={card.id} className="surface p-4">
                 <div className="flex items-start justify-between gap-3">
@@ -139,7 +127,11 @@ export default function TopicBrowser({
                   </p>
                   <span
                     className={`chip shrink-0 text-xs ${
-                      isDue ? "bg-amber-100 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300" : "bg-lime-200/70 text-lime-900 dark:bg-lime-400/15 dark:text-lime-300"
+                      due
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300"
+                        : isNew(card)
+                          ? "bg-ink/[0.05] text-ink-soft"
+                          : "bg-lime-200/70 text-lime-900 dark:bg-lime-400/15 dark:text-lime-300"
                     }`}
                   >
                     {formatDue(card, now)}
@@ -149,7 +141,7 @@ export default function TopicBrowser({
                 <p className="text-sm text-muted italic">{card.englishSentence}</p>
                 <div className="mt-2 flex gap-3 text-xs text-muted">
                   <span>Reviews: {card.repetitions}</span>
-                  {isLearned(card) && (
+                  {!isNew(card) && (
                     <span>Memory strength: {Math.round(stabilityOf(card))}d</span>
                   )}
                 </div>
@@ -177,17 +169,17 @@ export default function TopicBrowser({
   return (
     <div className="mx-auto max-w-2xl pb-36 sm:pb-28">
       <div className="mb-5">
-        <h2 className="text-3xl font-bold tracking-tight">Topics</h2>
+        <h2 className="text-3xl font-bold tracking-tight">Sets</h2>
         <p className="text-muted">
-          Select topics to test yourself. Tests don&apos;t change your review schedule.
+          Pick one or more sets to study. Your ratings count in Review too.
         </p>
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {topics.map((topic) => {
           const topicCards = getCardsByTopic(cards, topic);
-          const learned = topicCards.filter(isLearned).length;
-          const due = topicCards.filter((c) => c.nextReviewDate <= now).length;
+          const learned = topicCards.filter((c) => !isNew(c)).length;
+          const due = topicCards.filter((c) => isDue(c, now)).length;
           const info = topicInfo(topic);
           const isSelected = selected.has(topic);
           return (
@@ -227,7 +219,7 @@ export default function TopicBrowser({
               </div>
               <div className="mt-1.5 flex items-center justify-between text-xs">
                 <span className="text-muted">
-                  {learned}/{topicCards.length} learned
+                  {learned}/{topicCards.length} started
                 </span>
                 {due > 0 && <span className="font-semibold text-amber-600">{due} due</span>}
               </div>
@@ -250,7 +242,7 @@ export default function TopicBrowser({
           <div className="mx-auto flex max-w-2xl flex-wrap items-center gap-3 rounded-3xl bg-night p-3 pl-5 text-white shadow-2xl">
             <div className="min-w-0 flex-1">
               <p className="truncate font-semibold">
-                {selectedList.length === 1 ? selectedList[0] : `${selectedList.length} topics`}
+                {selectedList.length === 1 ? selectedList[0] : `${selectedList.length} sets`}
               </p>
               <p className="text-xs text-white/60">{selectedCount} {selectedCount === 1 ? "word" : "words"} to draw from</p>
             </div>
@@ -267,8 +259,8 @@ export default function TopicBrowser({
                 </button>
               ))}
             </div>
-            <button onClick={() => startTest(selectedList)} className="btn-primary w-full py-2.5 sm:w-auto">
-              Start test · {questionCount}
+            <button onClick={() => startStudy(selectedList)} className="btn-primary w-full py-2.5 sm:w-auto">
+              Study {questionCount}
             </button>
           </div>
         </div>

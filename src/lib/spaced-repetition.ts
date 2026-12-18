@@ -1,16 +1,20 @@
 import { DefaultScheduler, Rating, type Grade } from "ts-fsrs";
+import { localDateKey } from "./streak";
 import type { Flashcard, FsrsState, ReviewDirection } from "./types";
 
 /**
  * Scheduling with FSRS (Free Spaced Repetition Scheduler), the algorithm Anki
  * uses. Each card keeps a memory state (stability, difficulty); every answer
  * updates it and picks the next due date so recall stays near 90%.
+ *
+ * A card has one memory state, shared by the main review and every set.
  */
 
 export { Rating };
 export type { Grade };
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** Never-studied cards the main review introduces per day. Sets have no limit. */
+export const NEW_CARDS_PER_DAY = 10;
 
 // Pinned to FSRS-7: saved memory states belong to the model that made them.
 type Scheduler = DefaultScheduler<"FSRS-7">;
@@ -85,16 +89,20 @@ function currentState(card: Flashcard): FsrsState | null {
   return migrateFromSm2(card) ?? stored ?? null;
 }
 
+/** The card as FSRS sees it. The id seeds the fuzz, so previews match ratings. */
+function schedulerInput(scheduler: Scheduler, card: Flashcard, now: Date): SchedulerCard {
+  const base = { ...scheduler.newCard({ now }), cardId: card.id };
+  const state = currentState(card);
+  return state ? fromStored(base, state) : base;
+}
+
 export async function reviewCard(
   card: Flashcard,
   grade: Grade,
   now = new Date()
 ): Promise<Flashcard> {
   const scheduler = await getScheduler();
-  const base = scheduler.newCard({ now });
-  const state = currentState(card);
-  const input = state ? fromStored(base, state) : base;
-
+  const input = schedulerInput(scheduler, card, now);
   const { card: next } = scheduler.review({ card: input, now, grade });
   const fsrs = toStored(next);
 
@@ -105,14 +113,70 @@ export async function reviewCard(
     repetitions: fsrs.reps,
     nextReviewDate: fsrs.dueAt,
     lastReviewDate: now.getTime(),
+    ...(isNew(card) ? { firstReviewedAt: now.getTime() } : {}),
   };
 }
 
-export function getCardsForReview(cards: Flashcard[]): Flashcard[] {
-  const now = Date.now();
-  return cards
-    .filter((c) => c.nextReviewDate <= now)
-    .sort((a, b) => a.nextReviewDate - b.nextReviewDate);
+/** Milliseconds until the card would come back, for each of the four ratings. */
+export async function previewIntervals(
+  card: Flashcard,
+  now = new Date()
+): Promise<Record<Grade, number>> {
+  const scheduler = await getScheduler();
+  const out = {} as Record<Grade, number>;
+  for (const item of scheduler.preview({ card: schedulerInput(scheduler, card, now), now })) {
+    out[item.grade] = new Date(item.card.dueAt).getTime() - now.getTime();
+  }
+  return out;
+}
+
+/** Short label for a wait, like Anki's buttons: 1m, 14h, 5d, 1.8mo, 1.2y. */
+export function formatInterval(ms: number): string {
+  const minutes = ms / 60_000;
+  if (minutes < 59.5) return `${Math.max(1, Math.round(minutes))}m`;
+  const hours = minutes / 60;
+  if (hours < 23.5) return `${Math.round(hours)}h`;
+  const days = hours / 24;
+  if (days < 30) return `${Math.max(1, Math.round(days))}d`;
+  const trim = (n: number) => n.toFixed(1).replace(/\.0$/, "");
+  if (days < 365) return `${trim(days / 30.4)}mo`;
+  return `${trim(days / 365)}y`;
+}
+
+export function isNew(card: Flashcard): boolean {
+  return card.lastReviewDate === null;
+}
+
+export function isDue(card: Flashcard, now = Date.now()): boolean {
+  return !isNew(card) && card.nextReviewDate <= now;
+}
+
+const byDueDate = (a: Flashcard, b: Flashcard) => a.nextReviewDate - b.nextReviewDate;
+
+/**
+ * The main review: every due card from every set, then today's share of new
+ * cards. Cards first studied today in a set use up that share too.
+ */
+export function getMainQueue(cards: Flashcard[], now = Date.now()): Flashcard[] {
+  const today = localDateKey(new Date(now));
+  const startedToday = cards.filter(
+    (c) => c.firstReviewedAt && localDateKey(new Date(c.firstReviewedAt)) === today
+  ).length;
+  const newLeft = Math.max(0, NEW_CARDS_PER_DAY - startedToday);
+  return [
+    ...cards.filter((c) => isDue(c, now)).sort(byDueDate),
+    ...cards.filter(isNew).sort(byDueDate).slice(0, newLeft),
+  ];
+}
+
+/** A set's cards: due first, then new, then the rest, soonest due first. */
+export function getSetQueue(cards: Flashcard[], limit: number, now = Date.now()): Flashcard[] {
+  const queue = [
+    ...cards.filter((c) => isDue(c, now)).sort(byDueDate),
+    ...cards.filter(isNew).sort(byDueDate),
+    ...cards.filter((c) => !isNew(c) && !isDue(c, now)).sort(byDueDate),
+  ];
+  return limit > 0 ? queue.slice(0, limit) : queue;
 }
 
 export function stabilityOf(card: Flashcard): number {
@@ -125,22 +189,12 @@ export function chooseDirection(card: Flashcard): ReviewDirection {
   return Math.random() < prob ? "en-to-bg" : "bg-to-en";
 }
 
-export function shuffle<T>(items: T[]): T[] {
-  const out = [...items];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
 export function createCard(
   englishWord: string,
   bulgarianWord: string,
   bulgarianSentence: string,
   englishSentence: string,
-  topic: string,
-  availableFrom = Date.now()
+  topic: string
 ): Flashcard {
   return {
     id: crypto.randomUUID(),
@@ -153,9 +207,7 @@ export function createCard(
     easeFactor: 2.5,
     interval: 0,
     repetitions: 0,
-    nextReviewDate: availableFrom,
+    nextReviewDate: Date.now(),
     lastReviewDate: null,
   };
 }
-
-export { DAY_MS };

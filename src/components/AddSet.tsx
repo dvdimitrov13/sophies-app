@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Flashcard } from "@/lib/types";
-import { createCard, DAY_MS } from "@/lib/spaced-repetition";
+import { createCard, NEW_CARDS_PER_DAY } from "@/lib/spaced-repetition";
 import { topicInfo, type TopicMeta } from "@/lib/topics";
 
 interface Proposed {
@@ -25,8 +25,6 @@ const EXAMPLES = [
   "Verbs for cooking",
 ];
 
-const PER_DAY = 10;
-
 /** Describe a set of words ("the missing numbers 1–20"), review, then add. */
 export default function AddSet({ onImport, onSaveTopics }: Props) {
   const [ask, setAsk] = useState("");
@@ -38,7 +36,6 @@ export default function AddSet({ onImport, onSaveTopics }: Props) {
   const [proposed, setProposed] = useState<Proposed[] | null>(null);
   const [newTopics, setNewTopics] = useState<TopicMeta[]>([]);
   const [picked, setPicked] = useState<Set<number>>(new Set());
-  const [spread, setSpread] = useState(true);
 
   async function handleGenerate() {
     const text = ask.trim();
@@ -74,15 +71,13 @@ export default function AddSet({ onImport, onSaveTopics }: Props) {
     // Save only the new topics that the chosen cards actually use.
     const used = new Set(chosen.map((c) => c.topic));
     await onSaveTopics(newTopics.filter((t) => used.has(t.name)));
-    const now = Date.now();
-    const cards = chosen.map((c, i) =>
+    const cards = chosen.map((c) =>
       createCard(
         c.englishWord,
         c.bulgarianWord,
         c.bulgarianSentence,
         c.englishSentence,
-        c.topic,
-        spread ? now + Math.floor(i / PER_DAY) * DAY_MS : now
+        c.topic
       )
     );
     setSaving(true);
@@ -97,7 +92,9 @@ export default function AddSet({ onImport, onSaveTopics }: Props) {
       added === 0
         ? "Those words were already in your deck."
         : `Added ${added} ${added === 1 ? "word" : "words"}${
-            spread && added > PER_DAY ? `, unlocking ${PER_DAY} a day` : ""
+            added > NEW_CARDS_PER_DAY
+              ? `. Review brings in ${NEW_CARDS_PER_DAY} new ones a day`
+              : ""
           }.`
     );
     setProposed(null);
@@ -262,17 +259,6 @@ export default function AddSet({ onImport, onSaveTopics }: Props) {
               </ul>
 
               <div className="sticky bottom-[calc(0.75rem+env(safe-area-inset-bottom))] mt-4 space-y-2 rounded-3xl bg-night p-3 text-white shadow-2xl">
-                {count > PER_DAY && (
-                  <label className="flex items-center gap-2 px-2 text-sm text-white/80">
-                    <input
-                      type="checkbox"
-                      checked={spread}
-                      onChange={(e) => setSpread(e.target.checked)}
-                      className="size-4 accent-lime-400"
-                    />
-                    Unlock {PER_DAY} a day so reviews stay manageable
-                  </label>
-                )}
                 <button
                   onClick={handleAdd}
                   disabled={saving || count === 0}

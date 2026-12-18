@@ -36,7 +36,7 @@
   --color-ink: var(--ink);
   --color-ink-soft: var(--ink-soft);
   --color-muted: var(--muted);
-  /* Always-dark panels (results header, test bar). */
+  /* Always-dark panels (results header, study bar). */
   --color-night: var(--night);
   --color-night-soft: var(--night-soft);
   /* Text on lime stays dark in both themes. */

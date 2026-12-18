@@ -32,6 +32,8 @@ export interface Flashcard {
   repetitions: number;
   nextReviewDate: number; // timestamp
   lastReviewDate: number | null;
+  /** When the card was first rated; counts towards the daily new-card limit. */
+  firstReviewedAt?: number;
 }
 
 export type Topic = string;
@@ -45,15 +47,7 @@ export function isDirectionPref(value: unknown): value is DirectionPref {
   return value === "mixed" || value === "en-to-bg" || value === "bg-to-en";
 }
 
-export interface CardScore {
-  basePoints: number;
-  lookupPenalty: number;
-  totalPoints: number;
-  direction: ReviewDirection;
-}
-
 export interface UserStats {
-  totalScore: number;
   currentStreak: number;
   longestStreak: number;
   lastStudyDate: string | null; // YYYY-MM-DD in the learner's own time zone
